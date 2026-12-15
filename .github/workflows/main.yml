@@ -1,4 +1,4 @@
-name: Smart Drive Pro V8
+name: Smart Drive Pro Ultra
 on:
   workflow_dispatch:
   push:
@@ -56,9 +56,8 @@ jobs:
           cat > app/build.gradle <<'GRADLE'
           plugins { id 'com.android.application' version '8.5.2' }
           android { namespace 'tr.smartdrive'; compileSdk 34
-            defaultConfig { applicationId 'tr.smartdrive'; minSdk 26; targetSdk 34; versionCode 8; versionName '8.0' }
+            defaultConfig { applicationId 'tr.smartdrive'; minSdk 26; targetSdk 34; versionCode 9; versionName '9.0' }
           }
-          dependencies { implementation 'androidx.car.app:app:1.4.0' }
           GRADLE
           cat > gradle.properties <<'PROPS'
           android.useAndroidX=true
@@ -83,44 +82,44 @@ jobs:
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
             <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
             <queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>
-            <application android:label="Smart Drive Pro" android:icon="@drawable/ic_smartdrive" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="false">
+            <application android:label="Smart Drive Pro Ultra" android:icon="@drawable/ic_smartdrive" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="false">
               <activity android:name=".Main" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
-              <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc"/>
-              <meta-data android:name="androidx.car.app.minCarApiLevel" android:value="1"/>
-              <service android:name=".CarDriveService" android:exported="true">
-                <intent-filter><action android:name="androidx.car.app.CarAppService"/><category android:name="androidx.car.app.category.POI"/></intent-filter>
-              </service>
-              <activity android:name=".MapScreen" android:exported="false"/><activity android:name=".Media" android:exported="false"/>
+
+
+              
               <service android:name=".Drive" android:foregroundServiceType="location" android:exported="false"/>
             </application>
           </manifest>
           XML
           cat > app/src/main/java/tr/smartdrive/Main.java <<'JAVA'
           package tr.smartdrive;
-          import android.app.*; import android.os.*; import android.content.*; import android.content.pm.PackageManager; import android.net.Uri; import android.widget.*; import android.view.*; import android.Manifest;
+          import android.app.*; import android.os.*; import android.content.*; import android.content.pm.PackageManager; import android.net.Uri; import android.widget.*; import android.view.*; import android.Manifest; import android.graphics.Color; import android.graphics.Typeface; import android.graphics.drawable.GradientDrawable; import java.util.*; import java.time.*; import java.time.format.DateTimeFormatter; import java.util.concurrent.*; import org.json.*; import java.net.*; import java.io.*;
           public class Main extends Activity {
-            EditText destination, limit, stream; TextView status; LinearLayout panel;
-            final Handler handler=new Handler();
-            final Runnable refresh=new Runnable(){public void run(){status.setText(Drive.report);handler.postDelayed(this,1000);}};
-            void button(String title,Runnable action){Button b=new Button(this);b.setAllCaps(false);b.setMinHeight(64);b.setText(title);panel.addView(b);b.setOnClickListener(v->action.run());}
-            EditText field(String hint,String value){EditText e=new EditText(this);e.setHint(hint);e.setText(value);panel.addView(e);return e;}
-            public void onCreate(Bundle b){super.onCreate(b); ScrollView scroll=new ScrollView(this);panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setBackgroundColor(0xff101820);panel.setPadding(24,24,24,24);scroll.addView(panel);setContentView(scroll);
-              status=new TextView(this);status.setTextSize(24);status.setTextColor(0xff7dd3fc);status.setPadding(12,24,12,24);panel.addView(status);
-              destination=field("Hedef enlem,boylam","");limit=field("Manuel hiz siniri (km/sa)","90");
-              button("Bagimsiz GPS ve hava modu",()->startDrive(false));button("Yandex Maps yardimci modu",()->startDrive(true));
-              button("Takibi durdur",()->stopService(new Intent(this,Drive.class)));
-              stream=field("Yetkili HTTPS radyo yayin adresi","");button("Radyo ac",()->{try{if(!stream.getText().toString().startsWith("https://"))throw new Exception();startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(stream.getText().toString())).setDataAndType(Uri.parse(stream.getText().toString()),"audio/*"));}catch(Exception e){Toast.makeText(this,"HTTPS adresi veya oynatici gerekli",Toast.LENGTH_LONG).show();}});
-              button("TV / Radyo - park halinde",()->startActivity(new Intent(this,Media.class)));
-              button("Harita / hedef sec",()->startActivity(new Intent(this,MapScreen.class)));button("Hava radari",()->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://www.mgm.gov.tr/"))));
-              handler.post(refresh);
-              if(Build.VERSION.SDK_INT>=33)requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},2);
-            }
-            void startDrive(boolean yandex){if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},1);return;}
-              try{int max=Integer.parseInt(limit.getText().toString());if(max<10||max>200)throw new Exception();String dest=destination.getText().toString().trim();if(!dest.isEmpty()){String[] p=dest.split(",");if(p.length!=2||!Double.isFinite(Double.parseDouble(p[0]))||!Double.isFinite(Double.parseDouble(p[1]))||Math.abs(Double.parseDouble(p[0]))>90||Math.abs(Double.parseDouble(p[1]))>180)throw new Exception();}
-              Intent i=new Intent(this,Drive.class).putExtra("limit",max).putExtra("dest",dest);startForegroundService(i);
-              if(yandex){Uri u=Uri.parse("https://yandex.com/maps/?"+(dest.isEmpty()?"":"rtext=~"+Uri.encode(dest)+"&rtt=auto"));startActivity(new Intent(Intent.ACTION_VIEW,u));}
-              }catch(Exception e){Toast.makeText(this,"Hedef veya hiz sinirini kontrol edin",Toast.LENGTH_LONG).show();}}
-            protected void onDestroy(){handler.removeCallbacks(refresh);super.onDestroy();}
+           final Handler h=new Handler(Looper.getMainLooper()); final ExecutorService net=Executors.newSingleThreadExecutor();
+           TextView speed,clock,weather,prayer,gps; LinearLayout root,actions; EditText destination,limit; boolean pending=false; long lastFetch=0; String prayerData="Konum bekleniyor"; JSONObject times; LocalDate prayerDate; ZoneId prayerZone; double prayerLat,prayerLon; boolean busy=false;
+           int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
+           GradientDrawable bg(int color){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(18));return d;}
+           LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
+           TextView text(LinearLayout parent,String value,int size,int color){TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(color);t.setPadding(dp(12),dp(8),dp(12),dp(8));parent.addView(t);return t;}
+           LinearLayout card(LinearLayout parent){LinearLayout l=column();l.setBackground(bg(0xff182637));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.setMargins(dp(5),dp(5),dp(5),dp(5));parent.addView(l,p);return l;}
+           void button(LinearLayout parent,String label,Runnable action){Button b=new Button(this);b.setText(label);b.setAllCaps(false);b.setMinHeight(dp(56));b.setTextSize(16);parent.addView(b,new LinearLayout.LayoutParams(-1,-2));b.setOnClickListener(v->action.run());}
+           EditText field(LinearLayout parent,String hint,String value){EditText e=new EditText(this);e.setHint(hint);e.setText(value);e.setSingleLine(true);parent.addView(e);return e;}
+           @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);ScrollView scroll=new ScrollView(this);root=column();root.setPadding(dp(12),dp(8),dp(12),dp(12));root.setBackgroundColor(0xff09121e);scroll.addView(root);setContentView(scroll);
+           clock=text(root,"SMART DRIVE  /  ULTRA",20,0xff7dd3fc);LinearLayout row=new LinearLayout(this);boolean wide=getResources().getConfiguration().screenWidthDp>=650;row.setOrientation(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);root.addView(row);LinearLayout left=column(),right=column();row.addView(left,wide?new LinearLayout.LayoutParams(0,-2,1):new LinearLayout.LayoutParams(-1,-2));row.addView(right,wide?new LinearLayout.LayoutParams(0,-2,1):new LinearLayout.LayoutParams(-1,-2));
+           LinearLayout gauge=card(left);text(gauge,"GPS HIZI",16,0xff9fb6ce);speed=text(gauge,"—",84,0xff7dd3fc);speed.setTypeface(Typeface.DEFAULT,Typeface.BOLD);speed.setGravity(Gravity.CENTER);text(gauge,"km/sa · araç göstergesinin yerine geçmez",14,0xffb9cbdc);gps=text(gauge,"GPS bekleniyor",16,Color.WHITE);
+           LinearLayout w=card(right);text(w,"YOL HAVA DURUMU · Open-Meteo",16,0xff7dd3fc);weather=text(w,"Veri bekleniyor",18,Color.WHITE);LinearLayout pr=card(right);text(pr,"EZAN VAKİTLERİ · AlAdhan / Türkiye yöntemi",16,0xff7dd3fc);prayer=text(pr,"Konum bekleniyor",18,Color.WHITE);
+           actions=card(root);button(actions,"GPS takibini başlat",()->startDrive());button(actions,"Takibi durdur",()->stopService(new Intent(this,Drive.class)));button(actions,"Yandex Maps",()->open("https://yandex.com/maps/"));button(actions,"Google Maps",()->open("geo:0,0?q="+Uri.encode("yakıt istasyonu")));button(actions,"Waze",()->open("https://www.waze.com/ul"));button(actions,"YouTube Music",()->open("https://music.youtube.com/"));button(actions,"Spotify",()->open("https://open.spotify.com/"));button(actions,"YouTube / Web / TV — park güvenliği",()->new AlertDialog.Builder(this).setMessage("Bu cihazda güvenilir park vitesi bilgisi yok. Video ve web sürüş güvenliği için açılmaz. Park halinde aracın kendi uygulamalarını kullanın.").setPositiveButton("Tamam",null).show());button(actions,"Telefon",()->{try{startActivity(new Intent(Intent.ACTION_DIAL));}catch(ActivityNotFoundException e){message("Telefon uygulaması yok");}});
+           LinearLayout settings=card(root);text(settings,"SÜRÜŞ AYARLARI",18,0xff7dd3fc);destination=field(settings,"Hedef enlem,boylam",getPreferences(0).getString("dest",""));limit=field(settings,"Manuel hız sınırı",getPreferences(0).getString("limit","90"));limit.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);button(settings,"Ayarları kaydet ve GPS başlat",()->startDrive());button(settings,"Resmi meteoroloji uyarıları (park halinde cihaz tarayıcısı)",()->message("MGM: mgm.gov.tr — park halinde kontrol edin."));
+           try{String saved=getPreferences(0).getString("prayer","");if(!saved.isEmpty())readPrayer(new JSONObject(saved));}catch(Exception ignored){} }
+           void message(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
+           void open(String url){try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(ActivityNotFoundException e){message("Uygun uygulama bulunamadı");}}
+           void startDrive(){if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){pending=true;requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},1);return;}try{int n=Integer.parseInt(limit.getText().toString());if(n<10||n>200)throw new IllegalArgumentException();String d=destination.getText().toString().trim();if(!d.isEmpty()){String[] a=d.split(",");if(a.length!=2)throw new IllegalArgumentException();double x=Double.parseDouble(a[0]),y=Double.parseDouble(a[1]);if(!Double.isFinite(x)||!Double.isFinite(y)||Math.abs(x)>90||Math.abs(y)>180)throw new IllegalArgumentException();}getPreferences(0).edit().putString("dest",d).putString("limit",Integer.toString(n)).apply();startForegroundService(new Intent(this,Drive.class).putExtra("limit",n).putExtra("dest",d));}catch(RuntimeException e){message("GPS veya hedef/hız sınırı ayarlarını kontrol edin");}}
+           @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==1&&pending){pending=false;if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED)startDrive();else message("Hassas konum izni gerekli");}}
+           final Runnable tick=new Runnable(){public void run(){boolean fresh=Drive.fixTime>0&&SystemClock.elapsedRealtime()-Drive.fixTime<5000;clock.setText("SMART DRIVE ULTRA  ·  "+LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd.MM.yyyy  HH:mm")));speed.setText(fresh&&Drive.gpsSpeed>=0?Integer.toString(Drive.gpsSpeed):"—");gps.setText(fresh?"GPS aktif":"GPS sinyali yok / eski");weather.setText(fresh?Drive.report:"Güncel konum yok. Hava bilgisi doğrulanamadı.");if(fresh&&!busy&&(lastFetch==0||SystemClock.elapsedRealtime()-lastFetch>900000)){fetchPrayer(Drive.currentLat,Drive.currentLon);}showPrayer();h.postDelayed(this,1000);}};
+           void fetchPrayer(double lat,double lon){busy=true;lastFetch=SystemClock.elapsedRealtime();net.submit(()->{try{String url="https://api.aladhan.com/v1/timings?latitude="+lat+"&longitude="+lon+"&method=13";HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();c.setConnectTimeout(10000);c.setReadTimeout(10000);JSONObject data;try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[4096];int n;while((n=in.read(b))!=-1){out.write(b,0,n);if(out.size()>200000)throw new IOException();}data=new JSONObject(out.toString("UTF-8")).getJSONObject("data");}finally{c.disconnect();}JSONObject result=data;h.post(()->{if(isDestroyed())return;try{readPrayer(result);prayerLat=lat;prayerLon=lon;getPreferences(0).edit().putString("prayer",result.toString()).apply();}catch(Exception e){prayerData="Vakit verisi geçersiz";}busy=false;});}catch(Exception e){h.post(()->{busy=false;prayerData="Vakit servisine ulaşılamadı";});}});}
+           void readPrayer(JSONObject d)throws Exception{ZoneId z=ZoneId.of(d.getJSONObject("meta").getString("timezone"));LocalDate date=LocalDate.parse(d.getJSONObject("date").getJSONObject("gregorian").getString("date"),DateTimeFormatter.ofPattern("dd-MM-yyyy"));JSONObject t=d.getJSONObject("timings");for(String k:new String[]{"Fajr","Sunrise","Dhuhr","Asr","Maghrib","Isha"})LocalTime.parse(t.getString(k).substring(0,5));times=t;prayerZone=z;prayerDate=date;}
+           void showPrayer(){if(times==null||!LocalDate.now(prayerZone).equals(prayerDate)){prayer.setText(prayerData+" · güncel vakit yok");return;}String[] keys={"Fajr","Sunrise","Dhuhr","Asr","Maghrib","Isha"},names={"İmsak","Güneş","Öğle","İkindi","Akşam","Yatsı"};LocalTime now=LocalTime.now(prayerZone);StringBuilder b=new StringBuilder();String next="Yarın için yeni veri gerekli";boolean found=false;for(int i=0;i<keys.length;i++){String v=times.optString(keys[i]).substring(0,5);b.append(names[i]).append(" ").append(v).append(i%2==0?"   ":"\n");LocalTime t=LocalTime.parse(v);if(!found&&t.isAfter(now)){next=names[i]+" · "+Duration.between(now,t).toMinutes()+" dk";found=true;}}prayer.setText(b+"\nSonraki: "+next+"\nHesaplanan vakitler; resmi takvimden farklı olabilir.");}
+           @Override protected void onResume(){super.onResume();h.post(tick);} @Override protected void onPause(){h.removeCallbacks(tick);super.onPause();} @Override protected void onDestroy(){h.removeCallbacksAndMessages(null);net.shutdownNow();super.onDestroy();}
           }
           JAVA
           cat > app/src/main/java/tr/smartdrive/Drive.java <<'JAVA'
@@ -132,8 +131,8 @@ jobs:
             public void onCreate(){super.onCreate();getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel("drive","Surus",NotificationManager.IMPORTANCE_LOW));tts=new TextToSpeech(this,s->{if(s==TextToSpeech.SUCCESS){tts.setLanguage(new Locale("tr","TR"));ready=true;}});}
             Notification note(String text){return new Notification.Builder(this,"drive").setSmallIcon(android.R.drawable.ic_menu_mylocation).setContentTitle("Smart Drive Pro").setContentText(text).setOngoing(true).setContentIntent(PendingIntent.getActivity(this,0,new Intent(this,Main.class),PendingIntent.FLAG_IMMUTABLE)).build();}
             public int onStartCommand(Intent i,int f,int id){if(checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)!=android.content.pm.PackageManager.PERMISSION_GRANTED){stopSelf();return START_NOT_STICKY;}startForeground(1,note("GPS bekleniyor"));if(i!=null){limit=i.getIntExtra("limit",90);dest=i.getStringExtra("dest");}lm=getSystemService(LocationManager.class);try{lm.removeUpdates(this);lm.requestLocationUpdates(LocationManager.GPS_PROVIDER,1000,0,this);}catch(SecurityException e){report="GPS izni reddedildi";stopSelf();}catch(RuntimeException e){report="GPS servisi yok";stopSelf();}return START_NOT_STICKY;}
-            public void onLocationChanged(Location l){int speed=l.hasSpeed()?Math.round(l.getSpeed()*3.6f):-1;currentLat=l.getLatitude();currentLon=l.getLongitude();gpsSpeed=speed;fixTime=SystemClock.elapsedRealtime();report=(speed<0?"Hiz bilinmiyor":speed+" km/sa")+" | Manuel sinir: "+limit+"\n"+weather;if(Build.VERSION.SDK_INT<33||checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED){getSystemService(NotificationManager.class).notify(1,note(report));}long now=SystemClock.elapsedRealtime();if(speed>limit&&(lastAlert==0||now-lastAlert>30000)){lastAlert=now;speak("Hiz sinirini kontrol edin");}if(lastWeather==0||now-lastWeather>300000){lastWeather=now;double lat=l.getLatitude(),lon=l.getLongitude();String target=dest;worker.submit(()->{try{String w=fetch(lat,lon);if(target!=null&&!target.isEmpty()){String[] p=target.split(",");w+=" | Hedef: "+fetch(Double.parseDouble(p[0]),Double.parseDouble(p[1])); try{w+=route(lat,lon,Double.parseDouble(p[0]),Double.parseDouble(p[1]));}catch(Exception ex){w+=" | Rota verisi yok";}}weather=w;if(w.contains("firtina")||w.contains("Donan yagis"))speak("Rotanizda olumsuz hava tahmini var. Resmi uyarilari kontrol edin.");getSharedPreferences("weather",0).edit().putString("last",w).putLong("time",System.currentTimeMillis()).apply();}catch(Exception e){weather="Guncel hava verisi yok. Son kayit: "+new Date(getSharedPreferences("weather",0).getLong("time",0))+" / "+getSharedPreferences("weather",0).getString("last","yok");}});}}
-            String route(double lat,double lon,double a,double b)throws Exception{JSONObject j=json("https://routing.openstreetmap.de/routed-car/route/v1/driving/"+lon+","+lat+";"+b+","+a+"?overview=full&geometries=geojson");JSONObject r=j.getJSONArray("routes").getJSONObject(0);JSONArray pts=r.getJSONObject("geometry").getJSONArray("coordinates");StringBuilder out=new StringBuilder("\nTahmini alternatif rota: "+Math.round(r.getDouble("distance")/1000)+" km");double distance=0;double total=r.getDouble("distance");double duration=r.getDouble("duration");int next=0;int[] targets={5,10,25,50,100};for(int k=1;k<pts.length()&&next<targets.length;k++){JSONArray x=pts.getJSONArray(k-1),y=pts.getJSONArray(k);float[] d=new float[1];Location.distanceBetween(x.getDouble(1),x.getDouble(0),y.getDouble(1),y.getDouble(0),d);distance+=d[0]/1000.0;while(next<targets.length&&distance>=targets[next]){double fraction=d[0]>0?Math.max(0,Math.min(1,(targets[next]-distance+d[0]/1000.0)/(d[0]/1000.0))):1;double yy=x.getDouble(1)+(y.getDouble(1)-x.getDouble(1))*fraction,xx=x.getDouble(0)+(y.getDouble(0)-x.getDouble(0))*fraction;long eta=System.currentTimeMillis()+(long)(1000*duration*targets[next]*1000/Math.max(1,total));out.append("\n").append(targets[next++]).append(" km: ").append(forecast(yy,xx,eta));}}return out.toString();}
+            public void onLocationChanged(Location l){int speed=l.hasSpeed()&&l.hasAccuracy()&&l.getAccuracy()<=50?Math.round(l.getSpeed()*3.6f):-1;currentLat=l.getLatitude();currentLon=l.getLongitude();gpsSpeed=speed;fixTime=SystemClock.elapsedRealtime();report=(speed<0?"Hiz bilinmiyor":speed+" km/sa")+" | Manuel sinir: "+limit+"\n"+weather;if(Build.VERSION.SDK_INT<33||checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED){getSystemService(NotificationManager.class).notify(1,note(report));}long now=SystemClock.elapsedRealtime();if(speed>limit&&(lastAlert==0||now-lastAlert>30000)){lastAlert=now;speak("Hiz sinirini kontrol edin");}if(lastWeather==0||now-lastWeather>300000){lastWeather=now;double lat=l.getLatitude(),lon=l.getLongitude();String target=dest;worker.submit(()->{try{String w=fetch(lat,lon);if(target!=null&&!target.isEmpty()){String[] p=target.split(",");w+=" | Hedef: "+fetch(Double.parseDouble(p[0]),Double.parseDouble(p[1])); try{w+=route(lat,lon,Double.parseDouble(p[0]),Double.parseDouble(p[1]));}catch(Exception ex){w+=" | Rota verisi yok";}}weather=w;if(w.toLowerCase(Locale.ROOT).contains("firtina")||w.contains("Donan yagis"))speak("Rotanizda olumsuz hava tahmini var. Resmi uyarilari kontrol edin.");getSharedPreferences("weather",0).edit().putString("last",w).putLong("time",System.currentTimeMillis()).apply();}catch(Exception e){weather="Guncel hava verisi yok. Son kayit: "+new Date(getSharedPreferences("weather",0).getLong("time",0))+" / "+getSharedPreferences("weather",0).getString("last","yok");}});}}
+            String route(double lat,double lon,double a,double b)throws Exception{JSONObject j=json("https://routing.openstreetmap.de/routed-car/route/v1/driving/"+lon+","+lat+";"+b+","+a+"?overview=full&geometries=geojson");JSONObject r=j.getJSONArray("routes").getJSONObject(0);JSONArray pts=r.getJSONObject("geometry").getJSONArray("coordinates");StringBuilder out=new StringBuilder("\nTahmini alternatif rota: "+Math.round(r.getDouble("distance")/1000)+" km");double distance=0;double total=r.getDouble("distance");double duration=r.getDouble("duration");int next=0;int[] targets={5,10,25,50,100,200};for(int k=1;k<pts.length()&&next<targets.length;k++){JSONArray x=pts.getJSONArray(k-1),y=pts.getJSONArray(k);float[] d=new float[1];Location.distanceBetween(x.getDouble(1),x.getDouble(0),y.getDouble(1),y.getDouble(0),d);distance+=d[0]/1000.0;while(next<targets.length&&distance>=targets[next]){double fraction=d[0]>0?Math.max(0,Math.min(1,(targets[next]-distance+d[0]/1000.0)/(d[0]/1000.0))):1;double yy=x.getDouble(1)+(y.getDouble(1)-x.getDouble(1))*fraction,xx=x.getDouble(0)+(y.getDouble(0)-x.getDouble(0))*fraction;long eta=System.currentTimeMillis()+(long)(1000*duration*targets[next]*1000/Math.max(1,total));out.append("\n").append(targets[next++]).append(" km: ").append(forecast(yy,xx,eta));}}return out.toString();}
             String forecast(double lat,double lon,long eta)throws Exception{JSONObject j=json("https://api.open-meteo.com/v1/forecast?latitude="+lat+"&longitude="+lon+"&hourly=temperature_2m,weather_code,precipitation_probability,wind_gusts_10m&timezone=GMT&timeformat=unixtime").getJSONObject("hourly");JSONArray times=j.getJSONArray("time");int best=0;long delta=Long.MAX_VALUE;for(int k=0;k<times.length();k++){long d=Math.abs(times.getLong(k)-eta/1000);if(d<delta){best=k;delta=d;}}if(delta>3600)throw new IOException("Forecast unavailable");int code=j.getJSONArray("weather_code").getInt(best);String risk=code>=95?"Gok gurultulu firtina tahmini":code==66||code==67||code==56||code==57?"Donan yagis tahmini":code==45||code==48?"Sis tahmini":code>=51?"Yagis tahmini":"Belirgin yagis yok";return new java.text.SimpleDateFormat("HH:mm",new Locale("tr","TR")).format(new Date(eta))+" / "+j.getJSONArray("temperature_2m").getDouble(best)+" C / "+risk+" / yagis %"+j.getJSONArray("precipitation_probability").getInt(best)+" / hamle "+j.getJSONArray("wind_gusts_10m").getDouble(best)+" km/sa";}
             JSONObject json(String url)throws Exception{HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();c.setConnectTimeout(10000);c.setReadTimeout(10000);try(InputStream in=c.getInputStream()){ByteArrayOutputStream o=new ByteArrayOutputStream();byte[] b=new byte[4096];int n;while((n=in.read(b))!=-1){o.write(b,0,n);if(o.size()>8000000)throw new IOException("Too large");}return new JSONObject(o.toString("UTF-8"));}finally{c.disconnect();}}
             void speak(String s){if(ready)tts.speak(s,TextToSpeech.QUEUE_FLUSH,null,"drive");}
@@ -141,71 +140,10 @@ jobs:
             public void onDestroy(){if(lm!=null){try{lm.removeUpdates(this);}catch(SecurityException ignored){}}worker.shutdownNow();if(tts!=null)tts.shutdown();gpsSpeed=-1;fixTime=0;report="Takip kapali";super.onDestroy();}
           }
           JAVA
-          cat > app/src/main/java/tr/smartdrive/Media.java <<'JAVA'
-          package tr.smartdrive;
-          import android.app.*;import android.os.*;import android.widget.*;import android.view.*;import android.net.Uri;import java.util.*;import java.net.*;import java.io.*;
-          public class Media extends Activity {
-            LinearLayout root; VideoView video; EditText source; TextView title; Spinner category; ArrayList<String[]> all=new ArrayList<>(),shown=new ArrayList<>();int index=0;float down;boolean parked=false;Handler h=new Handler(); final Runnable guard=new Runnable(){public void run(){if(parked&&!stationary()){parked=false;video.stopPlayback();title.setText("Video kilitli: GPS durus dogrulanamadi");}h.postDelayed(this,500);}}; boolean stationary(){return Drive.fixTime>0&&SystemClock.elapsedRealtime()-Drive.fixTime<3000&&Drive.gpsSpeed==0;}
-            void button(String t,Runnable r){Button b=new Button(this);b.setText(t);root.addView(b);b.setOnClickListener(v->r.run());}
-            public void onCreate(Bundle b){super.onCreate(b);root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);setContentView(root);title=new TextView(this);root.addView(title);source=new EditText(this);source.setHint("Yetkili HTTPS M3U liste adresi");root.addView(source);source.setText(getPreferences(0).getString("source",""));category=new Spinner(this);root.addView(category);video=new VideoView(this);root.addView(video,new LinearLayout.LayoutParams(-1,0,1));video.setOnTouchListener((v,e)->{if(e.getAction()==0){down=e.getX();return true;}if(e.getAction()==1){v.performClick();float dx=e.getX()-down;if(Math.abs(dx)>60)play(index+(dx<0?1:-1));return true;}return true;});button("Park halindeyim / listeyi yenile",()->{if(!stationary()){title.setText("Once GPS takibini baslatin ve durun");return;}parked=true;load();});button("Secili kanali oynat",()->play(index));button("Favori ekle / kaldir",()->{if(shown.isEmpty())return;String u=shown.get(index)[2];Set<String> f=new HashSet<>(getPreferences(0).getStringSet("favorites",Collections.emptySet()));if(!f.add(u))f.remove(u);getPreferences(0).edit().putStringSet("favorites",f).apply();title.setText("Favoriler: "+f.size());});button("Onceki",()->play(index-1));button("Sonraki",()->play(index+1));button("Durdur",()->{parked=false;video.stopPlayback();});video.setOnErrorListener((m,w,x)->{if(!shown.isEmpty()){String[] bad=shown.remove(Math.min(index,shown.size()-1));all.remove(bad);title.setText("Yayin acilamadi; oturum listesinden cikarildi");}return true;});h.post(guard);category.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onNothingSelected(AdapterView<?> p){}public void onItemSelected(AdapterView<?> p,View v,int pos,long id){filter();}});}
-            void load(){String url=source.getText().toString().trim();if(!url.startsWith("https://")){title.setText("HTTPS liste gerekli");return;}getPreferences(0).edit().putString("source",url).apply();new Thread(()->{ArrayList<String[]> result=new ArrayList<>();try{HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();c.setConnectTimeout(10000);c.setReadTimeout(10000);try(BufferedReader r=new BufferedReader(new InputStreamReader(c.getInputStream(),"UTF-8"))){String line,name="",group="Diger";int count=0;while((line=r.readLine())!=null&&count++<30000){if(line.startsWith("#EXTINF")){int comma=line.lastIndexOf(',');name=comma>=0?line.substring(comma+1).trim():"Kanal";int gi=line.indexOf("group-title=");group="Diger";if(gi>=0){int q=line.indexOf(34,gi),z=q<0?-1:line.indexOf(34,q+1);if(z>q)group=line.substring(q+1,z);}}else if(line.startsWith("https://")&&!name.isEmpty()){result.add(new String[]{name,group,line});name="";}}}finally{c.disconnect();}java.text.Collator coll=java.text.Collator.getInstance(new Locale("tr","TR"));result.sort((a,b)->coll.compare(a[0],b[0]));runOnUiThread(()->{all=result;TreeSet<String> groups=new TreeSet<>();for(String[] x:all)groups.add(x[1]);ArrayList<String> g=new ArrayList<>();g.add("Tum kanallar");g.add("Favoriler");g.addAll(groups);category.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,g));filter();});}catch(Exception e){runOnUiThread(()->title.setText("Liste alinamadi"));}}).start();}
-            void filter(){shown.clear();Object g=category.getSelectedItem();for(String[] x:all)if(g==null||g.equals("Tum kanallar")||g.equals(x[1])||(g.equals("Favoriler")&&getPreferences(0).getStringSet("favorites",Collections.emptySet()).contains(x[2])))shown.add(x);index=0;title.setText(shown.size()+" kanal");}
-            void play(int i){if(!parked||!stationary()||shown.isEmpty())return;index=Math.floorMod(i,shown.size());String[] x=shown.get(index);title.setText(x[0]);video.setVideoURI(Uri.parse(x[2]));video.start();}
-            protected void onDestroy(){h.removeCallbacks(guard);super.onDestroy();} protected void onPause(){parked=false;video.stopPlayback();super.onPause();}
-          }
-          JAVA
-          cat > app/src/main/java/tr/smartdrive/MapScreen.java <<'JAVA'
-          package tr.smartdrive;
-          import android.app.*;import android.os.*;import android.webkit.*;
-          public class MapScreen extends Activity {
-            public void onCreate(Bundle b){super.onCreate(b);WebView w=new WebView(this);setContentView(w);w.getSettings().setJavaScriptEnabled(true);w.getSettings().setAllowFileAccess(false);w.getSettings().setAllowContentAccess(false);w.setWebViewClient(new WebViewClient(){public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return !"https".equals(r.getUrl().getScheme())||!"www.openstreetmap.org".equals(r.getUrl().getHost());}});double lat=Drive.currentLat,lon=Drive.currentLon;w.loadUrl(Double.isNaN(lat)?"https://www.openstreetmap.org/":"https://www.openstreetmap.org/#map=15/"+lat+"/"+lon);}
-          }
-          JAVA
           mkdir -p app/src/main/res/xml
           cat > app/src/main/res/xml/automotive_app_desc.xml <<'XML'
           <automotiveApp><uses name="template"/></automotiveApp>
           XML
-          cat > app/src/main/java/tr/smartdrive/CarDriveService.java <<'JAVA'
-          package tr.smartdrive;
-          import android.content.Intent;
-          import android.os.Handler;
-          import android.os.Looper;
-          import android.os.SystemClock;
-          import androidx.annotation.NonNull;
-          import androidx.car.app.*;
-          import androidx.car.app.model.*;
-          import androidx.car.app.validation.HostValidator;
-          import androidx.lifecycle.DefaultLifecycleObserver;
-          import androidx.lifecycle.LifecycleOwner;
-          public class CarDriveService extends CarAppService {
-            @NonNull public HostValidator createHostValidator(){
-              if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0) return HostValidator.ALLOW_ALL_HOSTS_VALIDATOR;
-              return new HostValidator.Builder(this).build();
-            }
-            @NonNull public Session onCreateSession(){return new Session(){
-              @NonNull public Screen onCreateScreen(@NonNull Intent intent){return new Dashboard(getCarContext());}
-            };}
-            static class Dashboard extends Screen {
-              final Handler handler=new Handler(Looper.getMainLooper());
-              final Runnable tick=new Runnable(){public void run(){invalidate();handler.postDelayed(this,5000);}};
-              Dashboard(CarContext c){super(c);getLifecycle().addObserver(new DefaultLifecycleObserver(){
-                public void onStart(@NonNull LifecycleOwner o){handler.removeCallbacks(tick);handler.post(tick);}
-                public void onStop(@NonNull LifecycleOwner o){handler.removeCallbacks(tick);}
-                public void onDestroy(@NonNull LifecycleOwner o){handler.removeCallbacks(tick);}
-              });}
-              @NonNull public Template onGetTemplate(){
-                boolean fresh=Drive.fixTime>0 && SystemClock.elapsedRealtime()-Drive.fixTime<10000;
-                String speed=fresh&&Drive.gpsSpeed>=0?Drive.gpsSpeed+" km/sa":"GPS verisi yok";
-                String report=fresh?Drive.report:"Takibi telefon uygulamasindan baslatin.";
-                if(report.length()>160)report=report.substring(0,157)+"...";
-                Pane pane=new Pane.Builder().addRow(new Row.Builder().setTitle("GPS hizi").addText(speed).build())
-                  .addRow(new Row.Builder().setTitle("Yol ve hava bilgisi").addText(report.replace('\n',' ')).build())
-                  .addAction(new Action.Builder().setTitle("Yenile").setOnClickListener(this::invalidate).build()).build();
-                return new PaneTemplate.Builder(pane).setTitle("Smart Drive Pro").setHeaderAction(Action.APP_ICON).build();
-              }
-            }
-          }
-          JAVA
       - name: Build APK
         run: |
           set -euo pipefail
@@ -220,7 +158,7 @@ jobs:
           (cd app/build/outputs/apk/debug && sha256sum app-debug.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: Smart-Drive-Pro-APK
+          name: Smart-Drive-Pro-Ultra-APK
           path: |
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/debug/SHA256SUMS
@@ -242,3 +180,14 @@ jobs:
             app/build/intermediates/lint_intermediate_text_report/
             app/build/test-results/
           if-no-files-found: ignore
+      - name: Upload generated source
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Smart-Drive-Source
+          path: |
+            app/src/
+            app/build.gradle
+            settings.gradle
+            gradle.properties
+          if-no-files-found: warn
