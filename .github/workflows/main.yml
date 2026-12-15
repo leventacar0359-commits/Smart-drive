@@ -1,130 +1,188 @@
-name: Smart Drive Pro V6
+
+name: Smart Drive Pro Recovery
+
 on:
   workflow_dispatch:
   push:
     branches: [main]
+
 permissions:
   contents: read
+
 jobs:
-  apk:
+  recover:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout Full History
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-      - name: Recover original project generator
+
+      - name: Recover Original Android Source
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p diagnostics
-          python3 - <<'PY'
-          import subprocess, pathlib, yaml, re
-          def git(*args):
-              return subprocess.check_output(['git', *args], text=True)
-          candidates = []
-          for rev in git('rev-list','HEAD').splitlines():
-              for path in git('ls-tree','-r','--name-only',rev).splitlines():
-                  if not path.startswith('.github/workflows/') or not path.endswith(('.yml','.yaml')):
-                      continue
-                  raw = git('show',rev+':'+path)
-                  if not all(x in raw for x in ('class Drive','requestLocationUpdates','AndroidManifest.xml','com.android.application')):
-                      continue
-                  doc = yaml.safe_load(raw)
-                  for job in doc.get('jobs',{}).values():
-                      scripts = []
-                      for step in job.get('steps',[]):
-                          run = step.get('run','')
-                          if not isinstance(run,str):
-                              continue
-                          if any(x in run for x in ('class Drive','AndroidManifest.xml','settings.gradle','com.android.application','mkdir -p app/')):
-                              scripts.append(run)
-                      combined = '\n'.join(scripts)
-                      if all(x in combined for x in ('class Drive','AndroidManifest.xml','com.android.application')):
-                          candidates.append((rev,path,raw,combined))
-          if not candidates:
-              raise SystemExit('Original generator not found in reachable history')
-          rev,path,raw,script = candidates[0]
-          pathlib.Path('diagnostics/original.yml.txt').write_text(raw)
-          pathlib.Path('diagnostics/recovery.txt').write_text(rev+' '+path+'\n')
-          # Refuse unresolved Actions expressions rather than guessing values.
-          if '${{' in script:
-              raise SystemExit('Original generator contains unresolved Actions expressions; see diagnostics')
-          pathlib.Path('diagnostics/generate.sh').write_text(script)
-          PY
-          bash -n diagnostics/generate.sh
-          bash -e diagnostics/generate.sh
-      - name: Repair GPS permission
-        shell: bash
-        run: |
-          python3 - <<'PY'
+
+          mkdir -p recovery
+
+          git log --all --oneline \
+            > recovery/commit-history.txt
+
+          python3 <<'PY'
+          import subprocess
           from pathlib import Path
-          import re
-          for p in Path('.').rglob('Drive.java'):
-              s=p.read_text()
-              if 'requestLocationUpdates' not in s: continue
-              guard='''
-              if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
-                  != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                  stopSelf();
-                  return START_NOT_STICKY;
-              }
-              '''
-              if 'SMART_DRIVE_V6_GUARD' not in s:
-                  s,n=re.subn(r'(public\s+int\s+onStartCommand\s*\([^)]*\)\s*\{)',lambda m:m[0]+'\n// SMART_DRIVE_V6_GUARD\n'+guard,s,count=1)
-                  if n: p.write_text(s)
+
+          output = Path("recovery")
+
+          def git(*args):
+              return subprocess.run(
+                  ["git", *args],
+                  capture_output=True,
+                  text=True
+              )
+
+          commits = git(
+              "rev-list", "--all"
+          ).stdout.splitlines()
+
+          candidates = []
+
+          for commit in commits:
+              files = git(
+                  "ls-tree",
+                  "-r",
+                  "--name-only",
+                  commit
+              ).stdout.splitlines()
+
+              for filename in files:
+                  if not filename.startswith(
+                      ".github/workflows/"
+                  ):
+                      continue
+
+                  if not filename.endswith(
+                      (".yml", ".yaml")
+                  ):
+                      continue
+
+                  result = git(
+                      "show",
+                      f"{commit}:{filename}"
+                  )
+
+                  if result.returncode != 0:
+                      continue
+
+                  source = result.stdout
+
+                  markers = [
+                      "class Drive",
+                      "requestLocationUpdates",
+                      "AndroidManifest.xml",
+                      "com.android.application",
+                      "settings.gradle",
+                      "assembleDebug",
+                      "class MainActivity",
+                      "class Main"
+                  ]
+
+                  score = sum(
+                      marker in source
+                      for marker in markers
+                  )
+
+                  if (
+                      score >= 5
+                      and "class Drive" in source
+                      and "requestLocationUpdates" in source
+                  ):
+                      candidates.append(
+                          (
+                              score,
+                              commit,
+                              filename,
+                              source
+                          )
+                      )
+
+          if not candidates:
+              print("Original workflow not found.")
+              (output / "RESULT.txt").write_text(
+                  "No original source generator found."
+              )
+              raise SystemExit(1)
+
+          candidates.sort(
+              key=lambda item: item[0],
+              reverse=True
+          )
+
+          seen = set()
+          count = 0
+
+          for score, commit, filename, source in candidates:
+              if source in seen:
+                  continue
+
+              seen.add(source)
+              count += 1
+
+              target = output / (
+                  f"original-{count}-{commit[:8]}.yml.txt"
+              )
+
+              target.write_text(
+                  source,
+                  encoding="utf-8"
+              )
+
+              print(
+                  "Recovered:",
+                  target,
+                  "Score:",
+                  score
+              )
+
+          best = candidates[0]
+
+          (output / "main-original.yml.txt").write_text(
+              best[3],
+              encoding="utf-8"
+          )
+
+          (output / "RESULT.txt").write_text(
+              "Original workflow recovered.\n"
+              f"Commit: {best[1]}\n"
+              f"File: {best[2]}\n"
+              f"Candidates: {count}\n"
+          )
+
+          print("Recovery completed.")
           PY
-      - name: Build and test
+
+      - name: Upload Recovered Source
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Smart-Drive-Recovery
+          path: recovery/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Recovery Summary
+        if: always()
         shell: bash
         run: |
-          set -euo pipefail
-          test -d "$ANDROID_HOME"
-          if [ -f gradlew ]; then
-            chmod +x gradlew
-            G=./gradlew
-          else
-            G=gradle
+          echo "# Smart Drive Pro Recovery" \
+            >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -f recovery/RESULT.txt ]; then
+            cat recovery/RESULT.txt \
+              >> "$GITHUB_STEP_SUMMARY"
           fi
-          "$G" assembleDebug testDebugUnitTest lintDebug --continue --stacktrace
-      - name: Verify APK
-        run: |
-          set -euo pipefail
-          mkdir -p release
-          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
-          test -n "$signer"
-          i=0
-          while IFS= read -r -d '' apk; do
-            i=$((i+1))
-            target="release/Smart-Drive-Pro-$i.apk"
-            cp "$apk" "$target"
-            unzip -tq "$target"
-            "$signer" verify "$target"
-          done < <(find . -path '*/build/outputs/apk/debug/*' -name '*.apk' -print0)
-          test "$i" -gt 0
-          (cd release && sha256sum *.apk > SHA256.txt)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Smart-Drive-Pro-APK
-          path: release/
-          if-no-files-found: error
-      - name: Print lint results
-        if: always()
-        run: find . -name 'lint-results*.txt' -exec cat {} \;
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: Smart-Drive-Diagnostics
-          path: |
-            diagnostics/
-            **/build/reports/**
-            **/lint-results*.txt
-            **/build/test-results/**
-          if-no-files-found: warn
+
+          echo "Download Smart-Drive-Recovery." \
+            >> "$GITHUB_STEP_SUMMARY"
