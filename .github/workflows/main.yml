@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Java 17
         uses: actions/setup-java@v4
@@ -35,10 +37,7 @@ jobs:
 
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
 
-          if [ ! -d "$SDK" ]; then
-            echo "Android SDK not found"
-            exit 1
-          fi
+          test -d "$SDK"
 
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
@@ -46,136 +45,222 @@ jobs:
           echo "$SDK/platform-tools" >> "$GITHUB_PATH"
           echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
 
-          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
-
-          if [ ! -x "$SDKMANAGER" ]; then
-            echo "SDK Manager not found"
-            exit 1
-          fi
-
-          "$SDKMANAGER" --version
-
-          echo "Installed Android platforms:"
           ls -la "$SDK/platforms"
-
-          echo "Installed Build Tools:"
           ls -la "$SDK/build-tools"
 
-          printf 'sdk.dir=%s\n' "$SDK" > local.properties
-
-          echo "Android SDK ready."
+          echo "Android SDK ready"
 
       - name: Gradle Setup
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Discover Android Project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Repository contents:"
+          ls -la
+
+          echo "Android project files:"
+          find . -type f \
+            \( -name "gradlew" \
+            -o -name "settings.gradle" \
+            -o -name "settings.gradle.kts" \
+            -o -name "build.gradle" \
+            -o -name "build.gradle.kts" \
+            -o -name "AndroidManifest.xml" \
+            -o -name "*.java" \
+            -o -name "*.kt" \) \
+            -not -path "*/.git/*" \
+            -not -path "*/build/*"
+
+          if [ -f "./gradlew" ]; then
+            PROJECT="."
+          else
+            WRAPPER=$(find . -type f \
+              -name "gradlew" \
+              -not -path "*/.git/*" \
+              -not -path "*/build/*" \
+              -print -quit)
+
+            if [ -n "$WRAPPER" ]; then
+              PROJECT=$(dirname "$WRAPPER")
+            else
+              SETTINGS=$(find . -type f \
+                \( -name "settings.gradle" \
+                -o -name "settings.gradle.kts" \) \
+                -not -path "*/.git/*" \
+                -print -quit)
+
+              if [ -z "$SETTINGS" ]; then
+                echo "::error::Android project source files are missing."
+                echo "::error::Restore the original Android project or its generation script."
+                exit 1
+              fi
+
+              PROJECT=$(dirname "$SETTINGS")
+            fi
+          fi
+
+          PROJECT=$(realpath "$PROJECT")
+
+          echo "PROJECT_DIR=$PROJECT" >> "$GITHUB_ENV"
+
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" \
+            > "$PROJECT/local.properties"
+
+          echo "Project directory: $PROJECT"
 
       - name: Automatic Source Repair
         shell: bash
         run: |
           python3 <<'PY'
           from pathlib import Path
+          import os
           import re
           import xml.etree.ElementTree as ET
 
-          root = Path("app/src/main")
-          drive = root / "java/tr/smartdrive/Drive.java"
+          root = Path(os.environ["PROJECT_DIR"])
 
-          if not drive.exists():
-              raise SystemExit("Drive.java not found")
-
-          source = drive.read_text(encoding="utf-8")
-
-          pattern = (
-              r'(public\s+int\s+onStartCommand'
-              r'\s*\([^)]*\)\s*\{)'
-          )
-
-          guard = """
-              // SMART_DRIVE_PERMISSION_GUARD
-              if (checkSelfPermission(
-                  android.Manifest.permission.ACCESS_FINE_LOCATION)
-                  != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                  stopSelf();
-                  return START_NOT_STICKY;
+          def valid(path):
+              excluded = {
+                  ".git", ".gradle", "build",
+                  "node_modules", ".idea"
               }
-          """
-
-          if "SMART_DRIVE_PERMISSION_GUARD" not in source:
-              source, count = re.subn(
-                  pattern,
-                  lambda m: m.group(1) + guard,
-                  source,
-                  count=1
+              return not any(
+                  part in excluded
+                  for part in path.relative_to(root).parts
               )
 
-              if count != 1:
-                  raise SystemExit(
-                      "onStartCommand method not found"
+          java_files = [
+              p for p in root.rglob("*.java")
+              if valid(p)
+          ]
+
+          kotlin_files = [
+              p for p in root.rglob("*.kt")
+              if valid(p)
+          ]
+
+          print("Java files:", len(java_files))
+          print("Kotlin files:", len(kotlin_files))
+
+          repaired = 0
+          service_names = set()
+
+          for path in java_files:
+              source = path.read_text(encoding="utf-8")
+
+              if "requestLocationUpdates" not in source:
+                  continue
+
+              if "onStartCommand" not in source:
+                  continue
+
+              if "GPS_PROVIDER" not in source:
+                  continue
+
+              if "SMART_DRIVE_PERMISSION_GUARD" not in source:
+                  pattern = (
+                      r'(public\s+int\s+onStartCommand'
+                      r'\s*\([^)]*\)\s*\{)'
                   )
 
-          source = source.replace(
-              'catch(Exception e){report="GPS izni veya servis yok";stopSelf();}',
-              'catch(SecurityException e){report="GPS izni reddedildi";stopSelf();}'
-              'catch(Exception e){report="GPS servisi yok";stopSelf();}'
-          )
+                  guard = """
+                  // SMART_DRIVE_PERMISSION_GUARD
+                  if (checkSelfPermission(
+                      android.Manifest.permission.ACCESS_FINE_LOCATION)
+                      != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                      stopSelf();
+                      return START_NOT_STICKY;
+                  }
+                  """
 
-          drive.write_text(source, encoding="utf-8")
+                  source, count = re.subn(
+                      pattern,
+                      lambda m: m.group(1) + guard,
+                      source,
+                      count=1
+                  )
 
-          manifest = root / "AndroidManifest.xml"
+                  if count:
+                      path.write_text(
+                          source,
+                          encoding="utf-8"
+                      )
 
-          if not manifest.exists():
-              raise SystemExit("AndroidManifest.xml not found")
+                      repaired += 1
+                      print("Repaired:", path)
+
+              service_names.add(path.stem)
+
+          print("Repaired Java files:", repaired)
+
+          if not service_names:
+              print(
+                  "No matching Java GPS service found. "
+                  "Continuing with existing sources."
+              )
 
           ns = "http://schemas.android.com/apk/res/android"
 
           ET.register_namespace("android", ns)
-
-          tree = ET.parse(manifest)
-          xml = tree.getroot()
+          ET.register_namespace(
+              "tools",
+              "http://schemas.android.com/tools"
+          )
 
           def attr(name):
               return "{" + ns + "}" + name
 
-          permissions = [
-              "INTERNET",
-              "ACCESS_NETWORK_STATE",
-              "ACCESS_FINE_LOCATION",
-              "ACCESS_COARSE_LOCATION",
-              "FOREGROUND_SERVICE",
-              "FOREGROUND_SERVICE_LOCATION",
-              "POST_NOTIFICATIONS"
+          manifests = [
+              p for p in root.rglob("AndroidManifest.xml")
+              if valid(p)
+              and p.parent.name == "main"
           ]
 
-          existing = {
-              item.get(attr("name"))
-              for item in xml.findall("uses-permission")
-          }
+          for manifest in manifests:
+              tree = ET.parse(manifest)
+              xml = tree.getroot()
 
-          for permission in permissions:
-              full = "android.permission." + permission
+              application = xml.find("application")
 
-              if full not in existing:
-                  element = ET.Element("uses-permission")
-                  element.set(attr("name"), full)
-                  xml.insert(0, element)
-                  print("Added permission:", full)
+              if application is None:
+                  continue
 
-          application = xml.find("application")
+              services = [
+                  service
+                  for service in application.findall("service")
+                  if service.get(
+                      attr("name"), ""
+                  ).split(".")[-1] in service_names
+              ]
 
-          if application is None:
-              raise SystemExit("Application tag not found")
+              if not services:
+                  continue
 
-          service_found = False
+              permissions = [
+                  "ACCESS_FINE_LOCATION",
+                  "ACCESS_COARSE_LOCATION",
+                  "FOREGROUND_SERVICE",
+                  "FOREGROUND_SERVICE_LOCATION"
+              ]
 
-          for service in application.findall("service"):
-              name = service.get(attr("name"), "")
+              existing = {
+                  item.get(attr("name"))
+                  for item in xml.findall("uses-permission")
+              }
 
-              if name in (
-                  ".Drive",
-                  "Drive",
-                  "tr.smartdrive.Drive"
-              ):
-                  service_found = True
+              for permission in permissions:
+                  full = "android.permission." + permission
 
+                  if full not in existing:
+                      item = ET.Element("uses-permission")
+                      item.set(attr("name"), full)
+                      xml.insert(0, item)
+                      print("Added:", full)
+
+              for service in services:
                   types = service.get(
                       attr("foregroundServiceType"), ""
                   ).split("|")
@@ -190,32 +275,20 @@ jobs:
                       "|".join(types)
                   )
 
-                  service.set(attr("exported"), "false")
+                  if service.get(attr("exported")) is None:
+                      service.set(attr("exported"), "false")
 
-          if not service_found:
-              service = ET.SubElement(
-                  application, "service"
+              ET.indent(tree, space="    ")
+
+              tree.write(
+                  manifest,
+                  encoding="utf-8",
+                  xml_declaration=True
               )
 
-              service.set(attr("name"), "tr.smartdrive.Drive")
-              service.set(attr("exported"), "false")
-              service.set(
-                  attr("foregroundServiceType"),
-                  "location"
-              )
+              print("Manifest repaired:", manifest)
 
-          ET.indent(tree, space="    ")
-
-          tree.write(
-              manifest,
-              encoding="utf-8",
-              xml_declaration=True
-          )
-
-          print("GPS permission repair completed.")
-          print("Android Manifest repaired.")
-          print("Foreground location service checked.")
-
+          print("Automatic source inspection completed.")
           PY
 
       - name: Prepare Gradle
@@ -223,33 +296,44 @@ jobs:
         run: |
           set -euo pipefail
 
-          chmod +x gradlew
+          cd "$PROJECT_DIR"
 
-          java -version
-
-          ./gradlew --version
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
+            ./gradlew --version
+          elif command -v gradle >/dev/null; then
+            echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
+            gradle --version
+          else
+            echo "::error::Gradle wrapper is missing."
+            exit 1
+          fi
 
       - name: Compile and Build APK
         shell: bash
         run: |
-          ./gradlew \
-            :app:assembleDebug \
+          cd "$PROJECT_DIR"
+
+          "$GRADLE_CMD" assembleDebug \
             --no-daemon \
             --stacktrace
 
       - name: Unit Tests
         shell: bash
         run: |
-          ./gradlew \
-            :app:testDebugUnitTest \
+          cd "$PROJECT_DIR"
+
+          "$GRADLE_CMD" testDebugUnitTest \
             --no-daemon \
             --stacktrace
 
       - name: Android Lint Verification
         shell: bash
         run: |
-          ./gradlew \
-            :app:lintDebug \
+          cd "$PROJECT_DIR"
+
+          "$GRADLE_CMD" lintDebug \
             --no-daemon \
             --stacktrace
 
@@ -257,13 +341,10 @@ jobs:
         if: always()
         shell: bash
         run: |
-          if [ -d app/build ]; then
-            find app/build \
-              -type f \
-              -name "lint-results*.txt" \
-              -print \
-              -exec cat {} \;
-          fi
+          find . -type f \
+            -name "lint-results*.txt" \
+            -print \
+            -exec cat {} \;
 
       - name: Verify APK
         if: success()
@@ -271,42 +352,51 @@ jobs:
         run: |
           set -euo pipefail
 
-          APK=$(find app/build/outputs/apk/debug \
-            -type f \
-            -name "*.apk" \
-            -print -quit)
+          mkdir -p "$GITHUB_WORKSPACE/release"
 
-          if [ -z "$APK" ]; then
-            echo "APK not found"
-            exit 1
-          fi
+          APK_COUNT=0
 
-          mkdir -p release
-
-          cp "$APK" release/Smart-Drive-Pro.apk
-
-          unzip -t release/Smart-Drive-Pro.apk
-
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-
-          APKSIGNER=$(find "$SDK/build-tools" \
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" \
             -type f \
             -name apksigner \
             | sort -V | tail -n 1)
 
           if [ -z "$APKSIGNER" ]; then
-            echo "APK signature verifier not found"
+            echo "::error::APK signature verifier missing."
             exit 1
           fi
 
-          "$APKSIGNER" verify \
-            --verbose \
-            --print-certs \
-            release/Smart-Drive-Pro.apk
+          while IFS= read -r -d '' APK; do
 
-          cd release
+            APK_COUNT=$((APK_COUNT + 1))
 
-          sha256sum Smart-Drive-Pro.apk > SHA256.txt
+            TARGET="$GITHUB_WORKSPACE/release/Smart-Drive-Pro-${APK_COUNT}.apk"
+
+            cp "$APK" "$TARGET"
+
+            unzip -t "$TARGET"
+
+            "$APKSIGNER" verify \
+              --verbose \
+              --print-certs \
+              "$TARGET"
+
+          done < <(
+            find "$PROJECT_DIR" \
+              -type f \
+              -path "*/build/outputs/apk/*" \
+              -name "*.apk" \
+              -print0
+          )
+
+          if [ "$APK_COUNT" -eq 0 ]; then
+            echo "::error::APK not found."
+            exit 1
+          fi
+
+          cd "$GITHUB_WORKSPACE/release"
+
+          sha256sum ./*.apk > SHA256.txt
 
           ls -lh
 
@@ -325,9 +415,11 @@ jobs:
         with:
           name: Smart-Drive-Diagnostics
           path: |
-            app/build/reports/
-            app/build/intermediates/lint_intermediate_text_report/
-            app/build/test-results/
+            **/build/reports/**
+            **/build/test-results/**
+            **/lint-results*.txt
+            **/lint-results*.xml
+            **/lint-results*.html
           if-no-files-found: warn
           retention-days: 14
 
@@ -335,17 +427,30 @@ jobs:
         if: always()
         shell: bash
         run: |
-          echo "# Smart Drive Pro" >> "$GITHUB_STEP_SUMMARY"
+          echo "# Smart Drive Pro V4" \
+            >> "$GITHUB_STEP_SUMMARY"
 
-          if [ -f release/Smart-Drive-Pro.apk ]; then
-            echo "APK generated." >> "$GITHUB_STEP_SUMMARY"
+          echo "Job status: ${{ job.status }}" \
+            >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -f release/SHA256.txt ]; then
+
+            echo "APK generated and verified." \
+              >> "$GITHUB_STEP_SUMMARY"
+
             echo '```' >> "$GITHUB_STEP_SUMMARY"
-            cat release/SHA256.txt 2>/dev/null \
-              >> "$GITHUB_STEP_SUMMARY" || true
+
+            cat release/SHA256.txt \
+              >> "$GITHUB_STEP_SUMMARY"
+
             echo '```' >> "$GITHUB_STEP_SUMMARY"
+
           else
-            echo "Build or validation failed." \
+
+            echo "APK generation or verification failed." \
               >> "$GITHUB_STEP_SUMMARY"
-            echo "Check diagnostic reports." \
+
+            echo "Review diagnostic reports." \
               >> "$GITHUB_STEP_SUMMARY"
+
           fi
