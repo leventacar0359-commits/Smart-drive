@@ -16,7 +16,7 @@ concurrency:
 jobs:
   apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
@@ -29,7 +29,41 @@ jobs:
           java-version: '17'
 
       - name: Android SDK
-        uses: android-actions/setup-android@v3
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+
+          if [ ! -d "$SDK" ]; then
+            echo "Android SDK not found"
+            exit 1
+          fi
+
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+
+          if [ ! -x "$SDKMANAGER" ]; then
+            echo "SDK Manager not found"
+            exit 1
+          fi
+
+          "$SDKMANAGER" --version
+
+          echo "Installed Android platforms:"
+          ls -la "$SDK/platforms"
+
+          echo "Installed Build Tools:"
+          ls -la "$SDK/build-tools"
+
+          printf 'sdk.dir=%s\n' "$SDK" > local.properties
+
+          echo "Android SDK ready."
 
       - name: Gradle Setup
         uses: gradle/actions/setup-gradle@v4
@@ -40,6 +74,7 @@ jobs:
           python3 <<'PY'
           from pathlib import Path
           import re
+          import xml.etree.ElementTree as ET
 
           root = Path("app/src/main")
           drive = root / "java/tr/smartdrive/Drive.java"
@@ -55,6 +90,7 @@ jobs:
           )
 
           guard = """
+              // SMART_DRIVE_PERMISSION_GUARD
               if (checkSelfPermission(
                   android.Manifest.permission.ACCESS_FINE_LOCATION)
                   != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -63,20 +99,41 @@ jobs:
               }
           """
 
-          if "checkSelfPermission(" not in source:
+          if "SMART_DRIVE_PERMISSION_GUARD" not in source:
               source, count = re.subn(
                   pattern,
                   lambda m: m.group(1) + guard,
                   source,
                   count=1
               )
+
               if count != 1:
-                  raise SystemExit("Service method not found")
+                  raise SystemExit(
+                      "onStartCommand method not found"
+                  )
+
+          source = source.replace(
+              'catch(Exception e){report="GPS izni veya servis yok";stopSelf();}',
+              'catch(SecurityException e){report="GPS izni reddedildi";stopSelf();}'
+              'catch(Exception e){report="GPS servisi yok";stopSelf();}'
+          )
 
           drive.write_text(source, encoding="utf-8")
 
           manifest = root / "AndroidManifest.xml"
-          xml = manifest.read_text(encoding="utf-8")
+
+          if not manifest.exists():
+              raise SystemExit("AndroidManifest.xml not found")
+
+          ns = "http://schemas.android.com/apk/res/android"
+
+          ET.register_namespace("android", ns)
+
+          tree = ET.parse(manifest)
+          xml = tree.getroot()
+
+          def attr(name):
+              return "{" + ns + "}" + name
 
           permissions = [
               "INTERNET",
@@ -88,67 +145,88 @@ jobs:
               "POST_NOTIFICATIONS"
           ]
 
-          additions = []
+          existing = {
+              item.get(attr("name"))
+              for item in xml.findall("uses-permission")
+          }
 
           for permission in permissions:
               full = "android.permission." + permission
-              if full not in xml:
-                  additions.append(
-                      '<uses-permission android:name="'
-                      + full + '" />'
+
+              if full not in existing:
+                  element = ET.Element("uses-permission")
+                  element.set(attr("name"), full)
+                  xml.insert(0, element)
+                  print("Added permission:", full)
+
+          application = xml.find("application")
+
+          if application is None:
+              raise SystemExit("Application tag not found")
+
+          service_found = False
+
+          for service in application.findall("service"):
+              name = service.get(attr("name"), "")
+
+              if name in (
+                  ".Drive",
+                  "Drive",
+                  "tr.smartdrive.Drive"
+              ):
+                  service_found = True
+
+                  types = service.get(
+                      attr("foregroundServiceType"), ""
+                  ).split("|")
+
+                  types = [t for t in types if t]
+
+                  if "location" not in types:
+                      types.append("location")
+
+                  service.set(
+                      attr("foregroundServiceType"),
+                      "|".join(types)
                   )
 
-          if additions:
-              xml = re.sub(
-                  r'(<application\b)',
-                  "\n".join(additions) + "\n" + r"\1",
-                  xml,
-                  count=1
+                  service.set(attr("exported"), "false")
+
+          if not service_found:
+              service = ET.SubElement(
+                  application, "service"
               )
 
-          def repair_service(match):
-              tag = match.group(0)
+              service.set(attr("name"), "tr.smartdrive.Drive")
+              service.set(attr("exported"), "false")
+              service.set(
+                  attr("foregroundServiceType"),
+                  "location"
+              )
 
-              if not re.search(
-                  r'android:name\s*=\s*["\']'
-                  r'(?:\.Drive|tr\.smartdrive\.Drive)["\']',
-                  tag
-              ):
-                  return tag
+          ET.indent(tree, space="    ")
 
-              if "android:foregroundServiceType" not in tag:
-                  tag = tag.replace(
-                      "<service",
-                      '<service android:foregroundServiceType="location"',
-                      1
-                  )
-
-              if "android:exported" not in tag:
-                  tag = tag.replace(
-                      "<service",
-                      '<service android:exported="false"',
-                      1
-                  )
-
-              return tag
-
-          xml = re.sub(
-              r'<service\b[^>]*>',
-              repair_service,
-              xml
+          tree.write(
+              manifest,
+              encoding="utf-8",
+              xml_declaration=True
           )
 
-          manifest.write_text(xml, encoding="utf-8")
-
           print("GPS permission repair completed.")
-          print("Manifest permissions checked.")
+          print("Android Manifest repaired.")
+          print("Foreground location service checked.")
 
           PY
 
       - name: Prepare Gradle
         shell: bash
         run: |
+          set -euo pipefail
+
           chmod +x gradlew
+
+          java -version
+
           ./gradlew --version
 
       - name: Compile and Build APK
@@ -179,18 +257,24 @@ jobs:
         if: always()
         shell: bash
         run: |
-          find app/build \
-            -type f \
-            -name "lint-results*.txt" \
-            -print \
-            -exec cat {} \; || true
+          if [ -d app/build ]; then
+            find app/build \
+              -type f \
+              -name "lint-results*.txt" \
+              -print \
+              -exec cat {} \;
+          fi
 
       - name: Verify APK
         if: success()
         shell: bash
         run: |
+          set -euo pipefail
+
           APK=$(find app/build/outputs/apk/debug \
-            -name "*.apk" | head -n 1)
+            -type f \
+            -name "*.apk" \
+            -print -quit)
 
           if [ -z "$APK" ]; then
             echo "APK not found"
@@ -201,12 +285,30 @@ jobs:
 
           cp "$APK" release/Smart-Drive-Pro.apk
 
-          sha256sum release/Smart-Drive-Pro.apk \
-            > release/SHA256.txt
-
           unzip -t release/Smart-Drive-Pro.apk
 
-          ls -lh release/
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+
+          APKSIGNER=$(find "$SDK/build-tools" \
+            -type f \
+            -name apksigner \
+            | sort -V | tail -n 1)
+
+          if [ -z "$APKSIGNER" ]; then
+            echo "APK signature verifier not found"
+            exit 1
+          fi
+
+          "$APKSIGNER" verify \
+            --verbose \
+            --print-certs \
+            release/Smart-Drive-Pro.apk
+
+          cd release
+
+          sha256sum Smart-Drive-Pro.apk > SHA256.txt
+
+          ls -lh
 
       - name: Upload Smart Drive Pro
         if: success()
@@ -229,10 +331,21 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Upload Repaired Sources
+      - name: Build Summary
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Smart-Drive-Repaired-Sources
-          path: app/src/main/
-          retention-days: 14
+        shell: bash
+        run: |
+          echo "# Smart Drive Pro" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -f release/Smart-Drive-Pro.apk ]; then
+            echo "APK generated." >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            cat release/SHA256.txt 2>/dev/null \
+              >> "$GITHUB_STEP_SUMMARY" || true
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Build or validation failed." \
+              >> "$GITHUB_STEP_SUMMARY"
+            echo "Check diagnostic reports." \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
